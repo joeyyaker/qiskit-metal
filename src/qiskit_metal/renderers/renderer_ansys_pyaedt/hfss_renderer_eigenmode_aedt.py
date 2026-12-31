@@ -12,9 +12,11 @@ try:
 except ImportError:  # pragma: no cover — exercised on lite installs
     epr = None
 
-from qiskit_metal import Dict
+from qiskit_metal import Dict, config
 from qiskit_metal.renderers.renderer_ansys_pyaedt.hfss_renderer_aedt import QHFSSPyaedt
-from qiskit_metal.toolbox_python.utility_functions import get_clean_name
+
+if not config.is_building_docs():
+    from qiskit_metal.toolbox_python.utility_functions import get_clean_name
 
 
 class QHFSSEigenmodePyaedt(QHFSSPyaedt):
@@ -283,6 +285,8 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
         junctions = self.path_poly_and_junction_with_valid_comps.dropna(
             subset=["aedt_hfss_inductance"]
         )
+        if self.qcomp_ids:  # with box_plus_buffer=False the table has all components
+            junctions = junctions[junctions["component"].isin(self.qcomp_ids)]
         rendered = [
             self.should_render_junction(row, port_list, jj_to_port, ignored_jjs)
             for _, row in junctions.iterrows()
@@ -326,7 +330,7 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
                 self.design._components[qgeom["component"]].name,
                 qgeom["name"],
             )
-            if search_junction in ignored_jjs:
+            if search_junction in map(tuple, ignored_jjs):
                 return False
 
         return True
@@ -350,7 +354,15 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
 
         Defaults to pyEPR's pure-gRPC :class:`pyEPR.PyaedtDistributedAnalysis`
         (avoiding Windows COM dependencies); pass ``use_pyaedt=False`` to force
-        the legacy COM path. Both give the same results.
+        the legacy COM path. Both give the same results for the same setup and
+        variation. COM uses the first setup of the active design and all its
+        solved variations: ``setup_name``, ``aedt_version``, ``variation`` and
+        ``student_version`` are for gRPC only.
+
+        pyEPR reads each junction's inductance from the design variable ``Lj_i``
+        that ``render_design()`` creates. The junction in the HFSS model keeps
+        the value it was rendered with, so do not change ``Lj_i``: change the
+        component option, then render and solve again.
 
         Interpreting results:
         - ``f_0`` [MHz]: Eigenmode frequencies from HFSS (linear).
@@ -426,9 +438,7 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
             self.setup_jjs_for_epr()
             self.setup_dielectric_for_epr(dielectric_layers)
 
-            ver = str(
-                aedt_version or getattr(app, "aedt_version_id", None) or "2026.1"
-            )
+            ver = str(aedt_version or getattr(app, "aedt_version_id", None) or "2026.1")
             if student_version is None:
                 student_version = getattr(
                     app, "student_version", False

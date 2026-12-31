@@ -75,7 +75,9 @@ def _make_fake_epr():
 
         def validate_junction_info(self):
             if self.design is None:
-                raise AttributeError("'NoneType' object has no attribute 'get_variable_names'")
+                raise AttributeError(
+                    "'NoneType' object has no attribute 'get_variable_names'"
+                )
             recorded["com_validated"] = True
 
         def disconnect(self):
@@ -178,7 +180,7 @@ def test_epr_spectrum_analysis_after_grpc_run():
 def test_render_design_sets_the_junction_variables():
     r = _make_stub_renderer()
     r.current_app._variable_manager = variables = {}
-    r.case = 1
+    r.qcomp_ids, r.case = [], 1  # all components
     names = {1: "Q1", 2: "S1", 3: "Q3"}
     r._design = SimpleNamespace(
         _components={i: SimpleNamespace(name=n) for i, n in names.items()},
@@ -199,6 +201,41 @@ def test_render_design_sets_the_junction_variables():
     assert float(variables["Lj_1"].removesuffix("nH")) == pytest.approx(8)
     assert float(variables["Cj_1"].removesuffix("fF")) == pytest.approx(2)
     assert list(r.epr_junctions["name"]) == ["rect_jj", "jj_small"]
+
+
+@pytest.mark.parametrize(
+    "render_kwargs",
+    [
+        dict(selection=["Q2"], box_plus_buffer=False),
+        dict(ignored_jjs=[["Q1", "rect_jj"]]),
+    ],
+)
+def test_run_epr_uses_only_the_junctions_that_were_drawn(render_kwargs):
+    """A real design, drawn into a mock of AEDT. The junction of Q1 is not
+    drawn, but run_epr() asked for it."""
+    pytest.importorskip("ansys.aedt.core")
+    from qiskit_metal.qlibrary.qubits.transmon_pocket import TransmonPocket
+
+    design = designs.MultiPlanar({}, overwrite_enabled=True)
+    TransmonPocket(design, "Q1", options=dict(pos_x="-1mm"))
+    q2 = dict(pos_x="1mm", aedt_hfss_inductance=8e-9, aedt_hfss_capacitance=2e-15)
+    TransmonPocket(design, "Q2", options=q2)
+    r = QHFSSEigenmodePyaedt(design, "ProjA", "DesA")
+    r.current_app = app = MagicMock(solution_type="Eigenmode", _variable_manager={})
+    app.modeler.model_units = "mm"
+    r.render_design(**render_kwargs)
+    drawn = app.modeler.create_polyline.call_args_list
+    app.modeler.object_names = [call.kwargs.get("name") for call in drawn]
+    fake_epr, rec = _make_fake_epr()
+
+    with patch.object(em_mod, "epr", fake_epr):
+        r.run_epr(print_result=False)  # checks the junctions against the modeler
+
+    variables = app._variable_manager
+    assert list(variables) == ["Lj_0", "Cj_0"]
+    assert float(variables["Lj_0"].removesuffix("nH")) == pytest.approx(8)
+    rects = [jj["rect"] for jj in rec["da_init"]["junctions"].values()]
+    assert rects == ["JJ_rect_Lj_2_rect_jj"]
 
 
 def test_setup_jjs_for_epr_grpc_catches_missing_modeler_objects():
